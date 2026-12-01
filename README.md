@@ -49,7 +49,7 @@ Am Ende bekommst du die URL: `http://<LXC-IP>:5173` (5173 = Upstream-Default).
 ```bash
 ... " --id 210 --memory 8192 --port 5173
 ... " --ip 192.168.1.50/24 --gateway 192.168.1.1     # statische IP (empfohlen)
-... " --openrouter-key sk-or-v1-...                   # Modell-Key direkt setzen
+... " --openrouter-key sk-or-v1-DEIN-ECHTER-KEY     # Modell-Key direkt setzen
 ... " --version v0.9.0                                # Image-Pin (statt latest)
 ... " --sshkey ~/.ssh/id_ed25519.pub                  # Key-Login als root im CT
 ... " --force                                         # bestehenden CT neu aufsetzen
@@ -67,8 +67,11 @@ Rakazo braucht einen **Modell-Provider-Key** (BYOA), um Antworten zu erzeugen �
 jederzeit nachrüsten:
 
 ```bash
-... " --update --openrouter-key sk-or-v1-...
+... " --update --openrouter-key sk-or-v1-DEIN-ECHTER-KEY
 ```
+
+> `sk-or-v1-...` ist ein Platzhalter und wird vom Installer **abgelehnt** (genau wie ein
+> zu kurzer Key) — sonst landet ein unbrauchbarer Wert in der `.env`.
 
 Andere Provider (z. B. `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, …) einfach in
 `/opt/rakazo/.env` eintragen und `--update` laufen lassen. Details:
@@ -142,9 +145,10 @@ Der Mock-Harness testet den Installer End-to-End gegen eine gemockte Proxmox-/Do
 bash harness/run.sh
 ```
 
-188 Assertions: Argumente, `$0`-Fallback, CT-ID-Vergabe, Arch-Filter, Install (Bootstrap +
-Upstream-Download + Secrets + Origin-Sync + systemd), Image-Pin (`/etc/rakazo.env` +
-`EnvironmentFile`), Extra-Origins bei DHCP-Wechsel, Update, Uninstall, Status, Fehlerketten.
+196 Assertions: Argumente, `$0`-Fallback, nackter `--`-Trenner, Platzhalter-/Kurz-Key-Abwehr,
+CT-ID-Vergabe, Arch-Filter, Install (Bootstrap + Upstream-Download + Secrets + Origin-Sync +
+systemd), Image-Pin (`/etc/rakazo.env` + `EnvironmentFile`), Extra-Origins bei DHCP-Wechsel,
+Update, Uninstall, Status, Fehlerketten.
 
 Die Suite ist zusätzlich gegen das **echte** Upstream-Compose validiert (Compose v5
 `config`): Pflicht-Secrets greifen, `RAKAZO_IMAGE_TAG` landet im Image-Tag, Web-UI bindet auf
