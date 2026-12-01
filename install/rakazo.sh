@@ -333,7 +333,11 @@ parse_args() {
             --uninstall)       UNINSTALL=true; i=$((i+1)) ;;
             --status)          STATUS_CHECK=true; i=$((i+1)) ;;
             --debug)           set -x; i=$((i+1)) ;;
-            --)                shift ;;   # nackter `--`-Trenner (Grube 41/43)
+            # Nackter `--`-Trenner (`... " -- --update`). WICHTIG: hier das
+            # ARRAY hochzählen, NICHT `shift` – `shift` verschiebt die
+            # Funktionsparameter und lässt `i` unverändert, wodurch args[0]
+            # ewig `--` bleibt und `shift` irgendwann mit Exit 1 abbricht.
+            --)                i=$((i+1)) ;;
             --help|-h)         print_help; exit 0 ;;
             *) die "Unbekannte Option: ${args[$i]}  (--help zeigt alle Optionen)" ;;
         esac
@@ -344,6 +348,20 @@ parse_args() {
     fi
     if ! [[ "$RAKAZO_IMAGE_TAG" =~ ^[0-9A-Za-z._-]+$ ]]; then
         die "Ungültige Versions-Pin-Angabe: '$RAKAZO_IMAGE_TAG' (erwartet z. B. latest oder v1.2.3)"
+    fi
+    # Platzhalter-Plage: README/Help zeigen absichtlich `sk-or-v1-...`. Wer das
+    # 1:1 eintippt, bekommt sonst einen unbrauchbaren Key in der .env – hier
+    # lieber sofort und verständlich abbrechen.
+    if [[ -n "$OPENROUTER_API_KEY" ]]; then
+        case "$OPENROUTER_API_KEY" in
+            *'...'*|*'…'*|'sk-or-v1-')
+                die "OPENROUTER_API_KEY ist noch ein Platzhalter: '$OPENROUTER_API_KEY'\n  Bitte einen ECHTEN Key einsetzen – oder --openrouter-key weglassen und den Key später in ${APP_DIR}/.env nachtragen (+ --update)." ;;
+        esac
+        # Echte OpenRouter-Keys sind `sk-or-v1-` + 48 Zeichen. 16 ist eine
+        # konservative Untergrenze, die Platzhalter/Cut-Paste-Fragmente fängt.
+        if [[ ${#OPENROUTER_API_KEY} -lt 16 ]]; then
+            die "OPENROUTER_API_KEY ist zu kurz (${#OPENROUTER_API_KEY} Zeichen) – das ist kein vollständiger Key."
+        fi
     fi
     # Passenden Download-Ref für den Pin bestimmen (wie die offizielle
     # install-images.sh): nur ein sauberer vX.Y.Z-Tag wird zum Download-Ref,

@@ -612,6 +612,9 @@ chmod +x "$MK"/mock-* "$MK"/bin-host/* "$MK"/bin-inner/* 2>/dev/null
 reset_state() {
     rm -rf "$HS"; mkdir -p "$HS" "$HS/templates" "$MK/etc/systemd/system" "$MK/etc/dhcp" \
         "$MK/opt" "$MK/root" "$MK/var/log" "$MK/tmp"
+    # Auch den Container-Kram wegräumen – sonst erbt ein Test die .env (und
+    # damit z. B. einen gesetzten OPENROUTER_API_KEY) des vorherigen Falls.
+    rm -rf "$MK/opt/rakazo" "$MK/etc/rakazo.env" "$MK/etc/systemd/system/rakazo.service"
     echo "$CT_IP" > "$HS/ct_ip"
     : > "$HS/ct_list"
     echo "getent_mode=ok" > "$HS/getent_mode"
@@ -641,6 +644,12 @@ run_installer_bash_c() { # ECHTES bash -c-Muster: Option wird als $0 geliefert
     ( unshare -rm env -i PATH="$HOSTBIN:/usr/sbin:/usr/bin:/sbin:/bin" \
         HARNESS_STATE="$HS" HOME=/root TERM=dumb LANG=C.UTF-8 \
         bash -c "$(cat "$SCRIPT")" "--status" > "$CUR_DIR/out.log" 2>&1 )
+    echo $?
+}
+run_installer_bash_c_dashdash() { # `... " -- --status`: $0 = '--', $1 = --status
+    ( unshare -rm env -i PATH="$HOSTBIN:/usr/sbin:/usr/bin:/sbin:/bin" \
+        HARNESS_STATE="$HS" HOME=/root TERM=dumb LANG=C.UTF-8 \
+        bash -c "$(cat "$SCRIPT")" "--" "--status" > "$CUR_DIR/out.log" 2>&1 )
     echo $?
 }
 seed_ct() { # laufender CT mit installiertem Stack
@@ -706,6 +715,26 @@ assert_out "Ungültige Versions-Pin-Angabe"
 t "\$0-Fallback (bash -c-Muster: Option als \$0)"
 ec=$(run_installer_bash_c); assert_exit 0 "$ec"
 assert_out "Status Rakazo"
+
+# Grube `--`: `bash -c "..." -- --update` belegt $0 mit "--". Der `--`-Zweig
+# hatte `shift` (verschiebt Funktionsparameter, lässt i unverändert) → der
+# Installer hing in einer Endlosschleife und starb mit Exit 1 in Zeile 336.
+t "nackter -- Trenner (bash -c-Muster: \$0 = '--')"
+ec=$(run_installer_bash_c_dashdash); assert_exit 0 "$ec"
+assert_out "Status Rakazo"
+
+t "--openrouter-key Platzhalter (sk-or-v1-...) → die()"
+ec=$(run_installer --update --openrouter-key "sk-or-v1-..."); assert_exit 1 "$ec"
+assert_out "OPENROUTER_API_KEY ist noch ein Platzhalter"
+
+t "--openrouter-key zu kurz → die()"
+ec=$(run_installer --update --openrouter-key "sk-or-v1-abc"); assert_exit 1 "$ec"
+assert_out "OPENROUTER_API_KEY ist zu kurz"
+
+t "--openrouter-key echter Key (lang) → ok"
+reset_state
+ec=$(run_installer --openrouter-key "sk-or-v1-0123456789abcdef0123456789abcdef"); assert_exit 0 "$ec"
+assert_out "OPENROUTER_API_KEY gesetzt (per --openrouter-key)"
 
 t "nächste freie CT-ID (200-202 belegt)"
 reset_state
@@ -966,8 +995,8 @@ assert_out "läuft nicht (Status: stopped) – starte ihn"
 
 t "--update --openrouter-key setzt Key in bestehende .env"
 seed_ct
-ec=$(run_installer --update --openrouter-key "sk-or-v1-upd"); assert_exit 0 "$ec"
-assert_fcontains "$ENV_PATH" "OPENROUTER_API_KEY=sk-or-v1-upd"
+ec=$(run_installer --update --openrouter-key "sk-or-v1-upd0123456789"); assert_exit 0 "$ec"
+assert_fcontains "$ENV_PATH" "OPENROUTER_API_KEY=sk-or-v1-upd0123456789"
 assert_fcontains "$ENV_PATH" "BETTER_AUTH_SECRET=deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
 
 t "--update --version v2.0.0 → Compose mit neuem Pin"
