@@ -124,9 +124,9 @@ on_error() {
         pct exec "$CT_ID" -- sh -c '
             tail -n 40 /var/log/rakazo-setup.log 2>/dev/null
             echo "--- docker compose ps -a ---"
-            docker compose --project-directory /opt/rakazo ps -a 2>/dev/null || true
+            docker compose -f /opt/rakazo/docker-compose.images.yml ps -a 2>/dev/null || true
             echo "--- docker compose logs (letzte 30 Zeilen) ---"
-            docker compose --project-directory /opt/rakazo logs --tail 30 2>/dev/null || true
+            docker compose -f /opt/rakazo/docker-compose.images.yml logs --tail 30 2>/dev/null || true
             echo "--- journalctl -u rakazo -u docker ---"
             journalctl -u rakazo --no-pager 2>/dev/null | tail -n 10 || true
             journalctl -u docker --no-pager 2>/dev/null | tail -n 10 || true
@@ -633,8 +633,8 @@ WorkingDirectory=/opt/rakazo
 # Unit denselben Pin sieht wie der Installer – unabhängig von der .env.
 EnvironmentFile=/etc/rakazo.env
 ExecStartPre=/opt/rakazo/sync-origin.sh
-ExecStart=/usr/bin/docker compose --project-directory /opt/rakazo up -d --pull=missing --wait --wait-timeout 360
-ExecStop=/usr/bin/docker compose --project-directory /opt/rakazo stop
+ExecStart=/usr/bin/docker compose -f /opt/rakazo/docker-compose.images.yml up -d --pull=missing --wait --wait-timeout 360
+ExecStop=/usr/bin/docker compose -f /opt/rakazo/docker-compose.images.yml stop
 # on-failure statt always: bei Type=oneshot feuert ein Always-Restart auch nach
 # EINEM sauberen Durchlauf (Endlosschleife alle 15 s). on-failure startet nur
 # nach echtem Fehler neu – genau das gewünschte Verhalten.
@@ -656,14 +656,14 @@ echo ">>> Compose-Konfiguration validieren ..."
 # /etc/rakazo.env enthält NUR RAKAZO_IMAGE_TAG (Interpolation-Env der Unit) –
 # laden, damit `config`/`pull`/`up` exakt denselben Pin sehen wie die Unit.
 set -a; . /etc/rakazo.env; set +a
-docker compose --project-directory "$APP_DIR" config -q \
+docker compose -f "$APP_DIR/docker-compose.images.yml" config -q \
     || die "docker compose config meldet Fehler (Compose-Datei/.env prüfen).\n  Debug: cd $APP_DIR && docker compose config"
 
 echo ">>> Docker-Images ziehen (app, computer, postgres; Pin ${RAKAZO_IMAGE_TAG}) ..."
 systemctl stop rakazo >/dev/null 2>&1 || true
 pull_ok=0
 for attempt in 1 2 3; do
-    if docker compose --project-directory "$APP_DIR" pull; then
+    if docker compose -f "$APP_DIR/docker-compose.images.yml" pull; then
         pull_ok=1
         break
     fi
@@ -676,7 +676,7 @@ fi
 ok "Images gepullt"
 
 echo ">>> Rakazo-Stack starten (docker compose up -d --wait) ..."
-docker compose --project-directory "$APP_DIR" up -d --wait --wait-timeout 360
+docker compose -f "$APP_DIR/docker-compose.images.yml" up -d --wait --wait-timeout 360
 
 echo ">>> systemd-Service starten (übernimmt den laufenden Stack) ..."
 systemctl start rakazo
@@ -700,7 +700,7 @@ fi
 ok "Web-UI antwortet (HTTP ${code})"
 
 echo ">>> Prüfe Kern-Services ..."
-ps_out=$(docker compose --project-directory "$APP_DIR" ps --format '{{.Service}} {{.State}}' 2>/dev/null || true)
+ps_out=$(docker compose -f "$APP_DIR/docker-compose.images.yml" ps --format '{{.Service}} {{.State}}' 2>/dev/null || true)
 missing=""
 for svc in postgres supervisor api worker web; do
     if ! /bin/grep -q "^${svc} running$" <<<"$ps_out" 2>/dev/null; then
@@ -709,7 +709,7 @@ for svc in postgres supervisor api worker web; do
 done
 if [[ -n "$missing" ]]; then
     warn "Diese Services sind (noch) nicht oben: ${missing}"
-    warn "Logs: docker compose --project-directory $APP_DIR logs --tail 50"
+    warn "Logs: docker compose -f $APP_DIR/docker-compose.images.yml logs --tail 50"
 else
     ok "Kern-Services laufen (postgres, supervisor, api, worker, web)"
 fi
@@ -766,7 +766,7 @@ verify_installation() {
 
     # Compose-Kern-Services oben?
     local ps_out=""
-    ps_out=$(pct exec "$ct_id" -- docker compose --project-directory "$APP_DIR" ps --format '{{.Service}} {{.State}}' 2>/dev/null || true)
+    ps_out=$(pct exec "$ct_id" -- docker compose -f "$APP_DIR/docker-compose.images.yml" ps --format '{{.Service}} {{.State}}' 2>/dev/null || true)
     local missing=""
     for svc in postgres api web; do
         if ! grep -q "^${svc} " <<<"$ps_out"; then
@@ -774,7 +774,7 @@ verify_installation() {
         fi
     done
     if [[ -n "$missing" ]]; then
-        die "Compose-Kern-Services fehlen oder sind nicht hochgekommen: ${missing}\n  Debug: pct exec $ct_id -- docker compose --project-directory $APP_DIR ps -a\n  Logs:  pct exec $ct_id -- docker compose --project-directory $APP_DIR logs --tail 50"
+        die "Compose-Kern-Services fehlen oder sind nicht hochgekommen: ${missing}\n  Debug: pct exec $ct_id -- docker compose -f $APP_DIR/docker-compose.images.yml ps -a\n  Logs:  pct exec $ct_id -- docker compose -f $APP_DIR/docker-compose.images.yml logs --tail 50"
     fi
     ok "Compose-Kern-Services laufen (postgres, api, web)"
 
@@ -791,7 +791,7 @@ verify_installation() {
         fi
         tries=$((tries + 1))
         if [[ $tries -ge 30 ]]; then
-            die "Web-UI antwortet nicht (letzter HTTP-Code: ${code:-unbekannt}).\n  Debug: pct exec $ct_id -- docker compose --project-directory $APP_DIR logs --tail 50 web"
+            die "Web-UI antwortet nicht (letzter HTTP-Code: ${code:-unbekannt}).\n  Debug: pct exec $ct_id -- docker compose -f $APP_DIR/docker-compose.images.yml logs --tail 50 web"
         fi
         sleep 2
     done
@@ -847,7 +847,7 @@ print_summary() {
     echo "  Status:     ${ONE_LINER} --status"
     echo "  Update:     ${ONE_LINER} --update"
     echo "  Deinstall:  ${ONE_LINER} --uninstall"
-    echo "  Stack-Logs: pct exec ${CT_ID} -- docker compose --project-directory ${APP_DIR} logs -f"
+    echo "  Stack-Logs: pct exec ${CT_ID} -- docker compose -f ${APP_DIR}/docker-compose.images.yml logs -f"
     echo ""
     warn "Daten (Postgres, Computer-Homes) liegen in Docker-Volumes im CT – ein"
     warn "--update erhält sie, pct destroy löscht sie. Für Backups: pct backup / vzdump."
@@ -1065,13 +1065,13 @@ do_status() {
     fi
 
     local ps_out=""
-    ps_out=$(pct exec "$ct_id" -- docker compose --project-directory "$APP_DIR" ps --format '{{.Service}} {{.State}}' 2>/dev/null || true)
+    ps_out=$(pct exec "$ct_id" -- docker compose -f "$APP_DIR/docker-compose.images.yml" ps --format '{{.Service}} {{.State}}' 2>/dev/null || true)
     if [[ -n "$ps_out" ]]; then
         info "Stack:     $(echo "$ps_out" | tr '\n' ' ' | sed 's/ $//')"
         # "restarting" ist KEIN gesunder Zustand – separat melden, nicht als ok.
         if grep -q 'restarting' <<<"$ps_out"; then
             warn "           Achtung: 'restarting' im Stack – Container hängt in einer"
-            warn "           Startschleife. Logs: pct exec $ct_id -- docker compose --project-directory $APP_DIR logs --tail 50"
+            warn "           Startschleife. Logs: pct exec $ct_id -- docker compose -f $APP_DIR/docker-compose.images.yml logs --tail 50"
         fi
     else
         warn "Stack:     docker compose ps lieferte nichts (Stack noch nie gestartet?)"

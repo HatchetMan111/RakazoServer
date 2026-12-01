@@ -386,10 +386,14 @@ case "$sub" in
     info) exit 0 ;;
     compose)
         shift
-        while [[ "${1:-}" == --* ]]; do
+        # Compose-Optionen mit Wert überspringen. ACHTUNG: `-f` ist KEIN
+        # `--...`-Token, deshalb darf die Schleife nicht an `--*` hängen
+        # (vorher: `c=-f`, das Subcommand wurde nie erreicht).
+        while [[ $# -gt 0 ]]; do
             case "$1" in
                 --project-directory|--file|-f) shift 2 ;;
-                *) shift ;;
+                --*) break ;;
+                *) break ;;
             esac
         done
         c="${1:-}"
@@ -401,6 +405,10 @@ case "$sub" in
             pull)   exit 0 ;;
             up)     touch "$HS/stack_up"; exit 0 ;;
             stop)   rm -f "$HS/stack_up"; exit 0 ;;
+            # `ps` meldet den Stack NUR, wenn er oben ist. In der Realität
+            # hängt das an den laufenden Containern; hier am Marker `stack_up`,
+            # den `up` setzt. (Vorher: `ps` war immer leer → die Installation
+            # schlug mit "Kern-Services fehlen" fehl.)
             ps)
                 [[ -f "$HS/ps_empty" ]] && exit 0
                 if [[ -f "$HS/stack_up" ]]; then
@@ -780,7 +788,7 @@ assert_fcontains "$UNIT_PATH" "RestartSec=15"
 assert_fcontains "$UNIT_PATH" "Type=oneshot"
 assert_fcontains "$UNIT_PATH" "RemainAfterExit=yes"
 assert_fcontains "$UNIT_PATH" "ExecStartPre=/opt/rakazo/sync-origin.sh"
-assert_fcontains "$UNIT_PATH" "ExecStart=/usr/bin/docker compose --project-directory /opt/rakazo up -d --pull=missing --wait"
+assert_fcontains "$UNIT_PATH" "ExecStart=/usr/bin/docker compose -f /opt/rakazo/docker-compose.images.yml up -d --pull=missing --wait"
 assert_fcontains "$UNIT_PATH" "After=network-online.target docker.service"
 assert_fcontains "$UNIT_PATH" "Requires=docker.service"
 assert_fcontains "$UNIT_PATH" "WantedBy=multi-user.target"
