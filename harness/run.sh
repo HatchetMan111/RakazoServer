@@ -23,7 +23,6 @@ INNERBIN="$MK/bin-inner"             # Mocks für pct-exec (im CT)
 CASES="$MK/cases"; mkdir -p "$HS" "$HOSTBIN" "$INNERBIN" "$CASES" \
     "$MK/etc" "$MK/opt" "$MK/root" "$MK/var/log" "$MK/tmp"
 CT_IP="10.120.5.42"
-VER="latest"                         # Image-Pin (wie im Installer als Default)
 
 echo "$CT_IP" > "$HS/ct_ip"
 : > "$HS/ct_list"                    # Zeilen: "VMID Status Lock-Name(=Name letztes Feld)"
@@ -211,7 +210,14 @@ case "$cmd" in
         mkdir -p "$MK$(dirname "$dst")"
         # /tmp zuerst (die /etc-Ersetzung injiziert selbst ein /tmp/ – Mock-Root
         # liegt unter /tmp und würde sonst doppelt umgeschrieben).
-        /bin/sed -e "s|/tmp/|$MK/tmp/|g" -e "s|/etc/|$MK/etc/|g" "$src" > "$MK$dst"
+        # /etc/rakazo.env wird ZWAR umgeschrieben (das Inner-Script schreibt die
+        # Datei im Mock-Root) – aber der in der Unit stehende EnvironmentFile-
+        # Pfad muss ein Literal bleiben. Darum: Pfad in der Unit per Token
+        # schützen, Rest normal umschreiben.
+        /bin/sed -e "s|/tmp/|$MK/tmp/|g" \
+                 -e "s|EnvironmentFile=/etc/rakazo.env|EnvironmentFile=@@RAKENV@@|g" \
+                 -e "s|/etc/|$MK/etc/|g" \
+                 -e "s|@@RAKENV@@|/etc/rakazo.env|g" "$src" > "$MK$dst"
         exit 0 ;;
     exec)
         [[ "${1:-}" == "--" ]] && shift
@@ -767,9 +773,9 @@ env_mode=$(/bin/stat -c '%a' "$ENV_PATH" 2>/dev/null || echo "?")
 if [[ "$env_mode" == "600" ]]; then pass ".env chmod 600"
 else fail ".env chmod 600 (ist $env_mode)"; fi
 
-t "systemd-Unit: Restart=always + Prod-Pfade + detached compose"
+t "systemd-Unit: Restart=on-failure + Prod-Pfade + detached compose"
 assert_file "$UNIT_PATH"
-assert_fcontains "$UNIT_PATH" "Restart=always"
+assert_fcontains "$UNIT_PATH" "Restart=on-failure"
 assert_fcontains "$UNIT_PATH" "RestartSec=15"
 assert_fcontains "$UNIT_PATH" "Type=oneshot"
 assert_fcontains "$UNIT_PATH" "RemainAfterExit=yes"
@@ -778,6 +784,15 @@ assert_fcontains "$UNIT_PATH" "ExecStart=/usr/bin/docker compose --project-direc
 assert_fcontains "$UNIT_PATH" "After=network-online.target docker.service"
 assert_fcontains "$UNIT_PATH" "Requires=docker.service"
 assert_fcontains "$UNIT_PATH" "WantedBy=multi-user.target"
+# Restart=always + Type=oneshot = Endlosschleife (oneshot feuert auch nach
+# sauberem Durchlauf) – Regression, die den Reboot-Test gekostet hätte.
+assert_no_fcontains "$UNIT_PATH" "Restart=always"
+# Pin muss als EnvironmentFile in die Unit – die .env allein liest Compose nicht.
+assert_fcontains "$UNIT_PATH" "EnvironmentFile=/etc/rakazo.env"
+
+t "Image-Pin: /etc/rakazo.env geschrieben (Interpolation-Env der Unit)"
+assert_file "$MK/etc/rakazo.env"
+assert_fcontains "$MK/etc/rakazo.env" "RAKAZO_IMAGE_TAG=latest"
 
 t "Sync-Script: Origin = echte CT-IP + Allowed-Hosts + Loopback"
 assert_file "$SYNC_PATH"
@@ -787,6 +802,9 @@ assert_fcontains "$SYNC_PATH" "set_key BETTER_AUTH_URL"
 assert_fcontains "$SYNC_PATH" "set_key WEB_ORIGIN"
 assert_fcontains "$SYNC_PATH" "set_key API_URL"
 assert_fcontains "$SYNC_PATH" "set_key RAKAZO_ALLOWED_HOSTS"
+# DHCP-IP-Wechsel: alte Origin als Extra-Origin behalten (sonst 403 INVALID_ORIGIN)
+assert_fcontains "$SYNC_PATH" "set_key RAKAZO_EXTRA_AUTH_ORIGINS"
+assert_fcontains "$SYNC_PATH" "OLD_ORIGIN"
 
 t "Invalid-origin-Regression: Origin-Variablen = echte CT-IP (nicht Loopback)"
 assert_fregex "$ENV_PATH" '^BETTER_AUTH_URL=http://'"$CT_IP"':5173$'

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 #  🤖 Rakazo – One-Click-Installer (Proxmox VE)
-#  https://github.com/HatchetMan111/Rakazo-Proxmox
+#  https://github.com/HatchetMan111/RakazoServer
 #
 #  Erstellt einen unprivilegierten LXC-Container und installiert darin
 #  Rakazo (https://github.com/elie222/rakazo, Apache-2.0): die Open-Source-
@@ -23,7 +23,7 @@
 #  und in der Summary am Ende.
 #
 #  Installation (auf dem Proxmox-Host als root):
-#    bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/Rakazo-Proxmox/main/install/rakazo.sh)"
+#    bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/RakazoServer/main/install/rakazo.sh)"
 #  (Das --no-cache --no-cookies beugt einem STALE wget-Cache vor. Die
 #   INSTALLER_VERSION am Anfang der Ausgabe zeigt den wirklich erwischten Stand.)
 #
@@ -76,7 +76,7 @@ LOG_FILE="/tmp/${APP_NAME}-installer-$(date +%Y%m%d-%H%M%S).log"
 # Der fertige Einzeiler für Hinweise/Fehlerausgaben – exakt kopierbar (Optionen
 # hinter dem schließenden Anführungszeichen; der Installer erkennt sie via $0-Fallback)
 # shellcheck disable=SC2016  # Absicht: Literal, das zum Ausgeben gedacht ist
-ONE_LINER='bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/Rakazo-Proxmox/main/install/rakazo.sh)"'
+ONE_LINER='bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/RakazoServer/main/install/rakazo.sh)"'
 
 # ── Farben & Logging ───────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
@@ -100,6 +100,11 @@ cleanup() {
     if [[ -n "${TMP_DIR:-}" && -d "$TMP_DIR" ]]; then
         rm -rf "$TMP_DIR"
     fi
+    # `exec > >(tee …)` ist ein Prozess-Substitutions-Hintergrundjob: ohne
+    # Flush-Chance kann der letzte Puffer (Summary!) beim Verlassen verloren
+    # gehen. Ein kurzer Sleep genügt – `wait` würde auf alle Kindprozesse
+    # warten und das Scriptende blockieren.
+    sleep 0.3 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -354,7 +359,7 @@ print_help() {
     cat <<'EOF'
 🤖 Rakazo – Proxmox-Installer (Self-Hosted KI-Teamkollegen, elie222/rakazo)
 
-Installation:   bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/Rakazo-Proxmox/main/install/rakazo.sh)"
+Installation:   bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/RakazoServer/main/install/rakazo.sh)"
 
 Optionen (hinter dem schließenden Anführungszeichen anhängen, z. B. ... " --id 210):
   --id ID            Container-ID (Default: nächste freie ab 200)
@@ -528,8 +533,11 @@ dotenv_set() {
 }
 
 echo ">>> .env: Web-Bind + Egress + Modell-Key setzen ..."
-# Image-Pin PERSISTIEREN (sonst fällt systemd beim Boot auf :latest zurück,
-# weil die Unit `docker compose up` ohne Shell-Env ausführt).
+# Image-Pin PERSISTIEREN. Verifiziert (Compose v5, echtes `config`): Compose
+# interpoliert ${RAKAZO_IMAGE_TAG} aus der .env – der Pin in .env genügt also.
+# /etc/rakazo.env hält ihn EINZIG als EnvironmentFile für die Unit bereit, damit
+# `docker compose` auch außerhalb der .env (z. B. systemdExecStart) denselben
+# Stand sieht. Idempotent, wird bei jedem --version/--update neu geschrieben.
 dotenv_set RAKAZO_IMAGE_TAG "${RAKAZO_IMAGE_TAG}"
 # Web-UI auf 0.0.0.0 (LAN) statt 127.0.0.1 (Compose-Default) – Pflicht für den
 # LXC-Betrieb. api bleibt auf 127.0.0.1 (web proxied intern dorthin).
@@ -545,6 +553,16 @@ if [[ "${APPLY_OPENROUTER:-0}" == "1" ]]; then
     echo "    OPENROUTER_API_KEY gesetzt (per --openrouter-key)"
 fi
 chmod 600 "$APP_DIR/.env"
+
+# ── /etc/rakazo.env: Interpolation-Env für die systemd-Unit ───────────────
+# Die Unit lädt den Pin per EnvironmentFile, damit `docker compose` ihn auch
+# dann sieht, wenn die Unit ohne --env-file läuft (und nicht aus der .env
+# abhängt). Die .env bleibt die Quelle der Wahrheit für den Stack selbst.
+cat > /etc/rakazo.env <<PINENV
+RAKAZO_IMAGE_TAG=${RAKAZO_IMAGE_TAG}
+PINENV
+chmod 600 /etc/rakazo.env
+echo "    /etc/rakazo.env geschrieben (Image-Pin: ${RAKAZO_IMAGE_TAG})"
 
 # ── IP-Sync-Script (Origin = echte CT-IP, für LAN-Login) ──────────────────
 # Live-Grube (Elmo "Invalid origin"): Better Auth prüft beim Login die Browser-
@@ -571,17 +589,32 @@ if [[ -z "\$IP" ]]; then
     exit 0
 fi
 ORIGIN="http://\${IP}:${UI_PORT}"
+# Alte Origin (bei DHCP-IP-Wechsel) merken, damit sie als Extra-Origin erhalten
+# bleibt: sonst bekommt JEDE weitere Adresse (alter DNS-Name, zweites Interface)
+# ein 403 INVALID_ORIGIN, sobald die IP wechselt.
+OLD_ORIGIN=\$(/bin/grep -m1 '^WEB_ORIGIN=' .env 2>/dev/null | /bin/cut -d= -f2- || true)
 set_key BETTER_AUTH_URL "\$ORIGIN"
 set_key WEB_ORIGIN "\$ORIGIN"
+# API_URL = GLEICHE öffentliche Origin wie WEB_ORIGIN (upstream so dokumentiert:
+# BETTER_AUTH_URL/WEB_ORIGIN/API_URL zeigen auf dieselbe Origin).
 set_key API_URL "\$ORIGIN"
 set_key RAKAZO_HOST "\$IP"
 # vite preview erlaubt nur gelistete Hosts → IP + Loopback erlauben.
 set_key RAKAZO_ALLOWED_HOSTS "\${IP},localhost,127.0.0.1"
+# Extra-Origins: alte Origin behalten (DHCP-Wechsel) + Tailscale-Name, falls gesetzt.
+EXTRA=""
+if [[ -n "\$OLD_ORIGIN" && "\$OLD_ORIGIN" != "\$ORIGIN" ]]; then
+    EXTRA="\$OLD_ORIGIN"
+fi
+if [[ -n "\${TAILSCALE_INGRESS_HOSTNAME:-}" ]]; then
+    EXTRA="\${EXTRA:+\$EXTRA,}https://\${TAILSCALE_INGRESS_HOSTNAME}.\${TAILSCALE_INGRESS_TAILNET:-ts.net}"
+fi
+set_key RAKAZO_EXTRA_AUTH_ORIGINS "\$EXTRA"
 echo "rakazo-sync: Origin auf \$ORIGIN gesetzt"
 SYNCEOF
 chmod +x "${APP_DIR}/sync-origin.sh"
 
-echo ">>> systemd-Unit 'rakazo' schreiben (Restart=always) ..."
+echo ">>> systemd-Unit 'rakazo' schreiben (Restart=on-failure) ..."
 cat > /etc/systemd/system/rakazo.service <<'UNITEOF'
 [Unit]
 Description=Rakazo (self-hosted AI teammates, docker compose)
@@ -596,10 +629,16 @@ Requires=docker.service
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/opt/rakazo
+# Interpolation-Env für `docker compose` (RAKAZO_IMAGE_TAG & Co.), damit die
+# Unit denselben Pin sieht wie der Installer – unabhängig von der .env.
+EnvironmentFile=/etc/rakazo.env
 ExecStartPre=/opt/rakazo/sync-origin.sh
 ExecStart=/usr/bin/docker compose --project-directory /opt/rakazo up -d --pull=missing --wait --wait-timeout 360
 ExecStop=/usr/bin/docker compose --project-directory /opt/rakazo stop
-Restart=always
+# on-failure statt always: bei Type=oneshot feuert ein Always-Restart auch nach
+# EINEM sauberen Durchlauf (Endlosschleife alle 15 s). on-failure startet nur
+# nach echtem Fehler neu – genau das gewünschte Verhalten.
+Restart=on-failure
 RestartSec=15
 TimeoutStartSec=600
 TimeoutStopSec=120
@@ -614,10 +653,13 @@ echo ">>> Origin-Variablen einmalig synchronisieren ..."
 "${APP_DIR}/sync-origin.sh"
 
 echo ">>> Compose-Konfiguration validieren ..."
+# /etc/rakazo.env enthält NUR RAKAZO_IMAGE_TAG (Interpolation-Env der Unit) –
+# laden, damit `config`/`pull`/`up` exakt denselben Pin sehen wie die Unit.
+set -a; . /etc/rakazo.env; set +a
 docker compose --project-directory "$APP_DIR" config -q \
     || die "docker compose config meldet Fehler (Compose-Datei/.env prüfen).\n  Debug: cd $APP_DIR && docker compose config"
 
-echo ">>> Docker-Images ziehen (app, computer, postgres) ..."
+echo ">>> Docker-Images ziehen (app, computer, postgres; Pin ${RAKAZO_IMAGE_TAG}) ..."
 systemctl stop rakazo >/dev/null 2>&1 || true
 pull_ok=0
 for attempt in 1 2 3; do
@@ -895,7 +937,17 @@ do_install() {
     if [[ -n "$CT_SSHKEY" ]]; then
         if [[ "$CT_SSHKEY" == http://* || "$CT_SSHKEY" == https://* ]]; then
             info "Lade SSH-Public-Key herunter ..."
-            wget -q --tries=3 -O "$TMP_DIR/sshkey.pub" "$CT_SSHKEY" || die "SSH-Key-URL nicht ladbar: $CT_SSHKEY"
+            # curl ODER wget: auf einem minimalen Host ist nicht garantiert, dass
+            # wget existiert (der Einzeiler oben braucht es, --sshkey allein nicht).
+            if command -v curl >/dev/null 2>&1; then
+                curl -fsSL --retry 3 -o "$TMP_DIR/sshkey.pub" "$CT_SSHKEY" \
+                    || die "SSH-Key-URL nicht ladbar: $CT_SSHKEY"
+            elif command -v wget >/dev/null 2>&1; then
+                wget -q --tries=3 -O "$TMP_DIR/sshkey.pub" "$CT_SSHKEY" \
+                    || die "SSH-Key-URL nicht ladbar: $CT_SSHKEY"
+            else
+                die "Weder curl noch wget vorhanden – SSH-Key-URL nicht ladbar.\n  curl/wget installieren oder --sshkey mit einer lokalen Datei nutzen."
+            fi
         elif [[ -f "$CT_SSHKEY" ]]; then
             cp "$CT_SSHKEY" "$TMP_DIR/sshkey.pub"
         else
@@ -1016,6 +1068,11 @@ do_status() {
     ps_out=$(pct exec "$ct_id" -- docker compose --project-directory "$APP_DIR" ps --format '{{.Service}} {{.State}}' 2>/dev/null || true)
     if [[ -n "$ps_out" ]]; then
         info "Stack:     $(echo "$ps_out" | tr '\n' ' ' | sed 's/ $//')"
+        # "restarting" ist KEIN gesunder Zustand – separat melden, nicht als ok.
+        if grep -q 'restarting' <<<"$ps_out"; then
+            warn "           Achtung: 'restarting' im Stack – Container hängt in einer"
+            warn "           Startschleife. Logs: pct exec $ct_id -- docker compose --project-directory $APP_DIR logs --tail 50"
+        fi
     else
         warn "Stack:     docker compose ps lieferte nichts (Stack noch nie gestartet?)"
     fi

@@ -12,7 +12,7 @@ Docker-Computer als Geschwister-Container startet.
 ## Installation (Einzeiler, auf dem Proxmox-Host als root)
 
 ```bash
-bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/Rakazo-Proxmox/main/install/rakazo.sh)"
+bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/RakazoServer/main/install/rakazo.sh)"
 ```
 
 > ⚠️ **`--no-cache --no-cookies`** ist Absicht — ein schlichter `wget -qLO -` kann einen
@@ -33,10 +33,13 @@ Das Script:
   (im unprivilegierten LXC sind keine Host-iptables-Regeln möglich)
 - hält die **Origin-Variablen** (`BETTER_AUTH_URL`/`WEB_ORIGIN`/`API_URL`/`RAKAZO_HOST`)
   per Boot-Sync auf der echten CT-IP → **LAN-Login ohne „Invalid origin"**
+- **DHCP-IP-Wechsel-Falle:** die alte Origin landet in `RAKAZO_EXTRA_AUTH_ORIGINS`, damit
+  nach einem IP-Wechsel nicht jede weitere Adresse mit `403 INVALID_ORIGIN` abgewiesen wird
 - Postgres bleibt komplett im **internen Compose-Netz** (kein 5432-Exposure), nur die Web-UI
   ist über `0.0.0.0:<PORT>` erreichbar
-- richtet **systemd** ein (`rakazo.service`, `Restart=always`, detached `compose up -d --wait`)
-  → reboot-sicher
+- richtet **systemd** ein (`rakazo.service`, `Restart=on-failure`, detached `compose up -d --wait`)
+  → reboot-sicher. (`Restart=always` wäre bei `Type=oneshot` eine Endlosschleife: der
+  Restart feuert auch nach EINEM sauberen Durchlauf.)
 - verifiziert: Service aktiv, Compose-Kern-Services oben, Web-UI antwortet, vom Host erreichbar
 
 Am Ende bekommst du die URL: `http://<LXC-IP>:5173` (5173 = Upstream-Default).
@@ -47,9 +50,15 @@ Am Ende bekommst du die URL: `http://<LXC-IP>:5173` (5173 = Upstream-Default).
 ... " --id 210 --memory 8192 --port 5173
 ... " --ip 192.168.1.50/24 --gateway 192.168.1.1     # statische IP (empfohlen)
 ... " --openrouter-key sk-or-v1-...                   # Modell-Key direkt setzen
-... " --version v1.2.3                                # Image-Pin (statt latest)
+... " --version v0.9.0                                # Image-Pin (statt latest)
+... " --sshkey ~/.ssh/id_ed25519.pub                  # Key-Login als root im CT
 ... " --force                                         # bestehenden CT neu aufsetzen
 ```
+
+> **Image-Pin:** `--version` setzt `RAKAZO_IMAGE_TAG` in der `.env` **und** in
+> `/etc/rakazo.env` (EnvironmentFile der Unit). Verifiziert mit echtem Compose: der Pin
+> landet in `ghcr.io/elie222/rakazo/app:<tag>`. `latest` folgt jedem stabilen Release,
+> `edge` wäre ein Prerelease-Stand (nicht empfohlen). Die Tags sind `vX.Y.Z` (mit `v`).
 
 ## ⚠️ Modell-Key (damit die Bots „denken" können)
 
@@ -108,13 +117,16 @@ Das Script prüft nach der Installation selbst:
 - Web-UI antwortet auf `http://127.0.0.1:5173/` (HTTP 2xx/3xx)
 - Web-UI ist von der CT-IP aus erreichbar (Host-Check)
 
+`--status` zeigt zusätzlich den Stack-Zustand; ein `restarting` wird **separat** gewarnt
+(Container in Startschleife) und nicht als „läuft" ausgegeben.
+
 Bei Fehlern wird die **komplette Fehlerkette** ausgegeben (Exit-Code, Zeile, Befehl,
 Log-Auszüge, `docker compose ps/logs`, `journalctl`) + Hinweis auf `--debug`.
 
 ## Deinstallation
 
 ```bash
-bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/Rakazo-Proxmox/main/install/rakazo.sh)" -- --uninstall
+bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/RakazoServer/main/install/rakazo.sh)" -- --uninstall
 ```
 
 Entfernt den Container mit **allen Daten** (Postgres-Volume, Computer-Homes). Für Backups
@@ -130,8 +142,13 @@ Der Mock-Harness testet den Installer End-to-End gegen eine gemockte Proxmox-/Do
 bash harness/run.sh
 ```
 
-182 Assertions: Argumente, `$0`-Fallback, CT-ID-Vergabe, Arch-Filter, Install (Bootstrap +
-Upstream-Download + Secrets + Origin-Sync + systemd), Update, Uninstall, Status, Fehlerketten.
+188 Assertions: Argumente, `$0`-Fallback, CT-ID-Vergabe, Arch-Filter, Install (Bootstrap +
+Upstream-Download + Secrets + Origin-Sync + systemd), Image-Pin (`/etc/rakazo.env` +
+`EnvironmentFile`), Extra-Origins bei DHCP-Wechsel, Update, Uninstall, Status, Fehlerketten.
+
+Die Suite ist zusätzlich gegen das **echte** Upstream-Compose validiert (Compose v5
+`config`): Pflicht-Secrets greifen, `RAKAZO_IMAGE_TAG` landet im Image-Tag, Web-UI bindet auf
+`0.0.0.0:<PORT>`, API bleibt auf `127.0.0.1`.
 
 ## Lizenz
 
